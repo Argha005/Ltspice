@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>WebSPICE – Online Circuit Simulator</title>
+<style>
+:root{--bg:#f4f6f9;--panel:#fff;--ink:#14181f;--mut:#5b6573;--line:#d9dee5;--acc:#0b6bcb;--grid:#e7eaef;--bad:#c62828;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0e1217;--panel:#171c23;--ink:#e8ecf1;--mut:#9aa5b4;--line:#2a323d;--acc:#5aa9ff;--grid:#232a33;--bad:#ff7b72;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0e1217;--panel:#171c23;--ink:#e8ecf1;--mut:#9aa5b4;--line:#2a323d;--acc:#5aa9ff;--grid:#232a33;--bad:#ff7b72;color-scheme:dark}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+header{max-width:1200px;margin:auto;padding:14px 12px 0}
+h1{margin:0;font-size:22px}header p{margin:2px 0 0;color:var(--mut);font-size:13px}
+main{display:grid;grid-template-columns:minmax(280px,380px) 1fr;gap:12px;padding:12px;max-width:1200px;margin:auto}
+@media(max-width:760px){main{grid-template-columns:1fr}}
+.p{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px;min-width:0}
+.bar{display:flex;gap:8px;margin-bottom:8px}
+select,button{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:7px;padding:6px 10px}
+select{flex:1;min-width:0}
+#run{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600;cursor:pointer}
+textarea{width:100%;height:290px;resize:vertical;font:13px/1.5 ui-monospace,Menlo,Consolas,monospace;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:8px}
+details{margin-top:8px;font-size:13px;color:var(--mut)}summary{cursor:pointer}
+details pre{margin:6px 0 0;white-space:pre-wrap;font:12px/1.5 ui-monospace,Menlo,Consolas,monospace;overflow-x:auto}
+#chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;min-height:30px}
+.chip{cursor:pointer;padding:3px 10px;font-size:13px;border-radius:99px}
+.chip.on{background:var(--c);border-color:var(--c);color:#fff}
+canvas{width:100%;height:360px;display:block;touch-action:none}
+#rd{font:12px ui-monospace,Menlo,Consolas,monospace;color:var(--mut);min-height:34px;margin-top:6px;overflow-wrap:anywhere}
+#st{font-size:13px;color:var(--mut)}#st.err{color:var(--bad)}
+</style></head><body>
+<header><h1>WebSPICE</h1><p>LTspice-style circuit simulator in your browser: netlist in, waveforms out.</p></header>
+<main>
+<section class="p">
+ <div class="bar"><select id="ex" aria-label="Example circuits"></select><button id="run">▶ Run</button></div>
+ <textarea id="net" spellcheck="false" aria-label="Netlist"></textarea>
+ <details><summary>Netlist syntax</summary><pre>First line = title (ignored), * = comment
+R1 a b 1k        resistor
+C1 a b 1u        capacitor
+L1 a b 10m       inductor
+D1 anode cathode diode
+V1 a b DC 5 | SIN(off amp freq [td]) |
+       PULSE(v1 v2 td tr tf pw per) | AC 1
+I1 a b 1m        current source
+Node 0 (or gnd) is ground.
+.tran tstop
+.ac dec pts fstart fstop
+Suffixes: f p n u m k meg g t
+Ctrl/Cmd+Enter runs. Hover the plot for values.</pre></details>
+</section>
+<section class="p">
+ <div id="chips"></div><canvas id="cv"></canvas><div id="rd"></div><div id="st"></div>
+</section>
+</main>
+<script>
+const $=s=>document.querySelector(s),COL=['#e5484d','#0b84f3','#2da44e','#f59f00','#8e4ec6','#12a594','#d6409f','#6e7681'];
+const EX={
+rc:['RC low-pass: step response',`RC low-pass step response
+V1 in 0 PULSE(0 5 0 1u 1u 5m 10m)
+R1 in out 1k
+C1 out 0 1u
+.tran 10m`],
+rlc:['Series RLC ringing',`Series RLC ringing
+V1 in 0 PULSE(0 1 0 1n 1n 1 2)
+R1 in a 10
+L1 a out 10m
+C1 out 0 1u
+.tran 2m`],
+rect:['Half-wave rectifier + filter',`Half-wave rectifier
+V1 in 0 SIN(0 5 50)
+D1 in out
+R1 out 0 1k
+C1 out 0 100u
+.tran 100m`],
+ac:['RC low-pass: AC sweep (Bode)',`RC low-pass AC sweep
+V1 in 0 AC 1
+R1 in out 1k
+C1 out 0 100n
+.ac dec 20 10 1meg`]};
+const eng=(v,u='')=>{if(v==0)return'0'+u;const p=['f','p','n','µ','m','','k','M','G'];let e=Math.floor(Math.log10(Math.abs(v))/3);e=Math.max(-5,Math.min(3,e));return +(v/Math.pow(10,e*3)).toPrecision(3)+p[e+5]+u};
+const val=s=>{const m=/^([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)(meg|[tgkmunpf])?/i.exec((s||'').trim());if(!m)throw Error('Bad value: '+s);const u={t:1e12,g:1e9,meg:1e6,k:1e3,m:1e-3,u:1e-6,n:1e-9,p:1e-12,f:1e-15};return parseFloat(m[1])*(m[2]?u[m[2].toLowerCase()]:1)};
+const num=x=>x!==undefined&&/^[-+.\d]/.test(x);
+function parse(t){
+ const L=t.split('\n').map(s=>s.trim()),els=[],nodes={'0':0,gnd:0},names=['0'];let n=0,an=null;
+ const nd=s=>{s=s.toLowerCase();if(!(s in nodes)){nodes[s]=++n;names[n]=s}return nodes[s]};
+ for(let i=1;i<L.length;i++){const l=L[i];if(!l||l[0]=='*')continue;
+  if(l[0]=='.'){const w=l.split(/\s+/),c=w[0].toLowerCase();
+   if(c=='.tran')an={t:'tran',stop:val(w[w.length-1])};
+   else if(c=='.ac')an={t:'ac',pts:+w[2],f1:val(w[3]),f2:val(w[4])};continue}
+  const w=l.replace(/[(),]/g,' ').split(/\s+/),nm=w[0].toUpperCase(),k=nm[0],e={nm,k};
+  if('RCL'.includes(k)){e.a=nd(w[1]);e.b=nd(w[2]);e.v=val(w[3])}
+  else if(k=='D'){e.a=nd(w[1]);e.b=nd(w[2])}
+  else if(k=='V'||k=='I'){e.a=nd(w[1]);e.b=nd(w[2]);const r=w.slice(3);
+   for(let j=0;j<r.length;j++){const q=r[j].toLowerCase();
+    if(q=='dc')e.dc=val(r[++j]);
+    else if(q=='ac')e.ac=num(r[j+1])?val(r[++j]):1;
+    else if(q=='sin'||q=='pulse'){e.w=q;e.p=[];while(num(r[j+1]))e.p.push(val(r[++j]))}
+    else if(num(q)&&j==0)e.dc=val(q)}}
+  else throw Error('Unsupported element: '+nm);
+  els.push(e)}
+ if(!n)throw Error('No nodes found. Check the netlist (line 1 is the title).');
+ let k=0;for(const e of els)if(e.k=='V'||e.k=='L')e.j=n+k++;
+ return{els,n,N:n+k,an,names}}
+function sv(e,t){let v=e.dc||0;const p=e.p;
+ if(e.w=='sin'){const[o=0,a=0,f=0,td=0]=p;v=t<td?o:o+a*Math.sin(2*Math.PI*f*(t-td))}
+ else if(e.w=='pulse'){const[v1=0,v2=0,td=0,tr=1e-9,tf=1e-9,pw=1e9,per=0]=p;let x=t-td;
+  if(x<0)v=v1;else{if(per>0)x%=per;v=x<tr?v1+(v2-v1)*x/tr:x<tr+pw?v2:x<tr+pw+tf?v2+(v1-v2)*(x-tr-pw)/tf:v1}}
+ return v}
+function build(C,mode,o){
+ const N=C.N,Ar=[],Ai=[],br=Array(N).fill(0),bi=Array(N).fill(0);
+ for(let i=0;i<N;i++){Ar.push(Array(N).fill(0));Ai.push(Array(N).fill(0))}
+ const add=(r,c,re,im=0)=>{if(r>=0&&c>=0){Ar[r][c]+=re;Ai[r][c]+=im}},
+  g2=(a,b,re,im=0)=>{add(a,a,re,im);add(b,b,re,im);add(a,b,-re,-im);add(b,a,-re,-im)},
+  rhs=(r,v)=>{if(r>=0)br[r]+=v};
+ for(let i=0;i<C.n;i++)Ar[i][i]+=1e-12;
+ for(const e of C.els){const a=e.a-1,b=e.b-1,j=e.j;
+  if(e.k=='R')g2(a,b,1/e.v);
+  else if(e.k=='C'){if(mode=='ac')g2(a,b,0,o.w*e.v);else if(mode=='tran'){const g=e.v/o.h;g2(a,b,g);rhs(a,g*e.vp);rhs(b,-g*e.vp)}}
+  else if(e.k=='L'){add(a,j,1);add(b,j,-1);add(j,a,1);add(j,b,-1);
+   if(mode=='ac')add(j,j,0,-o.w*e.v);else if(mode=='tran'){const q=e.v/o.h;add(j,j,-q);rhs(j,-q*e.ip)}}
+  else if(e.k=='V'){add(a,j,1);add(b,j,-1);add(j,a,1);add(j,b,-1);br[j]+=mode=='ac'?(e.ac||0):sv(e,o.t||0)}
+  else if(e.k=='I'){const v=mode=='ac'?(e.ac||0):sv(e,o.t||0);rhs(a,-v);rhs(b,v)}
+  else if(e.k=='D'&&mode!='ac'){const vd=Math.min(o.vn[e.a]-o.vn[e.b],0.85),Vt=0.02585,ex=Math.exp(vd/Vt),
+    id=1e-14*(ex-1),g=1e-14/Vt*ex+1e-12,ie=id-g*vd;g2(a,b,g);rhs(a,-ie);rhs(b,ie)}}
+ return[Ar,Ai,br,bi]}
+function solve(N,Ar,Ai,br,bi){
+ for(let c=0;c<N;c++){let p=c,m=-1;
+  for(let r=c;r<N;r++){const q=Ar[r][c]**2+Ai[r][c]**2;if(q>m){m=q;p=r}}
+  if(m<1e-60)throw Error('Singular circuit: check for floating nodes or voltage-source loops.');
+  [Ar[c],Ar[p]]=[Ar[p],Ar[c]];[Ai[c],Ai[p]]=[Ai[p],Ai[c]];[br[c],br[p]]=[br[p],br[c]];[bi[c],bi[p]]=[bi[p],bi[c]];
+  const dr=Ar[c][c],di=Ai[c][c],dd=dr*dr+di*di;
+  for(let r=c+1;r<N;r++){const nr=Ar[r][c],ni=Ai[r][c];if(!nr&&!ni)continue;
+   const fr=(nr*dr+ni*di)/dd,fi=(ni*dr-nr*di)/dd;
+   for(let k=c;k<N;k++){Ar[r][k]-=fr*Ar[c][k]-fi*Ai[c][k];Ai[r][k]-=fr*Ai[c][k]+fi*Ar[c][k]}
+   br[r]-=fr*br[c]-fi*bi[c];bi[r]-=fr*bi[c]+fi*br[c]}}
+ const xr=Array(N),xi=Array(N);
+ for(let r=N-1;r>=0;r--){let sr=br[r],si=bi[r];
+  for(let k=r+1;k<N;k++){sr-=Ar[r][k]*xr[k]-Ai[r][k]*xi[k];si-=Ar[r][k]*xi[k]+Ai[r][k]*xr[k]}
+  const dr=Ar[r][r],di=Ai[r][r],dd=dr*dr+di*di;xr[r]=(sr*dr+si*di)/dd;xi[r]=(si*dr-sr*di)/dd}
+ return[xr,xi]}
+function newton(C,mode,o){
+ const hasD=mode!='ac'&&C.els.some(e=>e.k=='D');if(!o.vn)o.vn=Array(C.n+1).fill(0);
+ for(let it=0;it<(hasD?100:1);it++){
+  const[Ar,Ai,br,bi]=build(C,mode,o),[xr,xi]=solve(C.N,Ar,Ai,br,bi),nv=[0,...xr.slice(0,C.n)];
+  let d=0;for(let i=0;i<=C.n;i++)d=Math.max(d,Math.abs(nv[i]-o.vn[i]));
+  o.vn=nv;o.xr=xr;o.xi=xi;if(d<1e-6)break}}
+const keysOf=C=>{const k=[];for(let i=1;i<=C.n;i++)k.push('V('+C.names[i]+')');C.els.forEach(e=>{if(e.j!=null)k.push('I('+e.nm+')')});return k};
+function tran(C,stop){
+ const h=stop/2000,o={h,t:0},keys=keysOf(C),S={},x=[];keys.forEach(k=>S[k]=[]);
+ newton(C,'dc',o);
+ const upd=()=>C.els.forEach(e=>{if(e.k=='C')e.vp=o.vn[e.a]-o.vn[e.b];if(e.k=='L')e.ip=o.xr[e.j]}),
+  rec=t=>{x.push(t);let q=0;for(let i=1;i<=C.n;i++)S[keys[q++]].push(o.vn[i]);C.els.forEach(e=>{if(e.j!=null)S[keys[q++]].push(o.xr[e.j])})};
+ upd();rec(0);
+ for(let s=1;s<=2000;s++){o.t=s*h;newton(C,'tran',o);upd();rec(o.t)}
+ return{x,S,keys,ac:false,info:'Transient 0 to '+eng(stop,'s')+' · '+C.n+' nodes · values in V / A'}}
+function acan(C,a){
+ if(!C.els.some(e=>e.k=='V'&&e.ac))throw Error('Add AC 1 to a source, e.g. V1 in 0 AC 1');
+ const per=Math.max(1,a.pts||10),cnt=Math.ceil(Math.log10(a.f2/a.f1)*per),o={},keys=keysOf(C),S={},x=[];keys.forEach(k=>S[k]=[]);
+ for(let s=0;s<=cnt;s++){const f=a.f1*Math.pow(10,s/per);o.w=2*Math.PI*f;newton(C,'ac',o);x.push(f);
+  let q=0;const db=i=>20*Math.log10(Math.hypot(o.xr[i],o.xi[i])+1e-30);
+  for(let i=1;i<=C.n;i++)S[keys[q++]].push(db(i-1));C.els.forEach(e=>{if(e.j!=null)S[keys[q++]].push(db(e.j))})}
+ return{x,S,keys,ac:true,info:'AC sweep '+eng(a.f1,'Hz')+' to '+eng(a.f2,'Hz')+' · magnitude in dB (1 = 0 dB)'}}
+let R=null;
+function ticks(lo,hi,n=5){const r=hi-lo||1,s0=r/n,m=Math.pow(10,Math.floor(Math.log10(s0))),f=s0/m,s=(f<1.5?1:f<3.5?2:f<7.5?5:10)*m,a=[];
+ for(let v=Math.ceil(lo/s-1e-9)*s;v<=hi+s*1e-9;v+=s)a.push(+v.toPrecision(12));return a}
+function draw(){
+ const cv=$('#cv'),W=cv.clientWidth,H=cv.clientHeight,d=devicePixelRatio||1;cv.width=W*d;cv.height=H*d;
+ const g=cv.getContext('2d');g.setTransform(d,0,0,d,0,0);if(!R)return;
+ const cs=getComputedStyle(document.documentElement),mut=cs.getPropertyValue('--mut'),grid=cs.getPropertyValue('--grid');
+ const L=62,T=10,w=W-L-12,h=H-T-30,vis=R.keys.filter(k=>R.on.has(k));
+ let lo=Infinity,hi=-Infinity;vis.forEach(k=>R.S[k].forEach(v=>{if(v<lo)lo=v;if(v>hi)hi=v}));
+ if(!vis.length){lo=0;hi=1}if(hi-lo<1e-12){lo-=1;hi+=1}const pad=(hi-lo)*.06;lo-=pad;hi+=pad;
+ const xs=R.ac?R.x.map(Math.log10):R.x,x0=xs[0],x1=xs[xs.length-1],px=v=>L+(v-x0)/(x1-x0)*w,py=v=>T+(1-(v-lo)/(hi-lo))*h;
+ g.font='11px system-ui,sans-serif';g.lineWidth=1;
+ ticks(lo,hi).forEach(v=>{const y=py(v);g.strokeStyle=grid;g.beginPath();g.moveTo(L,y);g.lineTo(L+w,y);g.stroke();g.fillStyle=mut;g.textAlign='right';g.fillText(eng(v),L-6,y+4)});
+ let xt=[];if(R.ac){for(let p=Math.ceil(x0);p<=x1;p++)xt.push(p)}else xt=ticks(x0,x1,6);
+ xt.forEach(v=>{const x=px(v);g.strokeStyle=grid;g.beginPath();g.moveTo(x,T);g.lineTo(x,T+h);g.stroke();g.fillStyle=mut;g.textAlign='center';g.fillText(R.ac?eng(Math.pow(10,v),'Hz'):eng(v,'s'),x,H-10)});
+ g.save();g.beginPath();g.rect(L,T,w,h);g.clip();
+ vis.forEach(k=>{g.strokeStyle=COL[R.keys.indexOf(k)%COL.length];g.lineWidth=2;g.beginPath();R.S[k].forEach((v,i)=>i?g.lineTo(px(xs[i]),py(v)):g.moveTo(px(xs[i]),py(v)));g.stroke()});
+ if(R.hv!=null){const x=px(xs[R.hv]);g.strokeStyle=mut;g.lineWidth=1;g.setLineDash([4,3]);g.beginPath();g.moveTo(x,T);g.lineTo(x,T+h);g.stroke()}
+ g.restore()}
+function rd(){if(!R||R.hv==null)return;const i=R.hv,vis=R.keys.filter(k=>R.on.has(k));
+ $('#rd').textContent=(R.ac?'f = '+eng(R.x[i],'Hz'):'t = '+eng(R.x[i],'s'))+'    '+vis.map(k=>k+' = '+eng(R.S[k][i],R.ac?' dB':'')).join('    ')}
+function chips(){const c=$('#chips');c.innerHTML='';
+ R.keys.forEach((k,i)=>{const b=document.createElement('button');b.className='chip'+(R.on.has(k)?' on':'');b.textContent=k;b.style.setProperty('--c',COL[i%COL.length]);
+  b.onclick=()=>{R.on.has(k)?R.on.delete(k):R.on.add(k);chips();draw();rd()};c.append(b)})}
+function run(){const st=$('#st');
+ try{const C=parse($('#net').value);if(!C.an)throw Error('Add an analysis line: .tran tstop  or  .ac dec pts fstart fstop');
+  R=C.an.t=='tran'?tran(C,C.an.stop):acan(C,C.an);R.on=new Set(R.keys.filter(k=>k.startsWith('V(')));R.hv=null;
+  st.className='';st.textContent=R.info;$('#rd').textContent='';chips();draw()}
+ catch(e){st.className='err';st.textContent='Error: '+e.message}}
+const cv=$('#cv');
+cv.onpointermove=e=>{if(!R)return;const r=cv.getBoundingClientRect(),f=(e.clientX-r.left-62)/(r.width-74);
+ R.hv=Math.max(0,Math.min(R.x.length-1,Math.round(f*(R.x.length-1))));draw();rd()};
+cv.onpointerleave=()=>{if(R){R.hv=null;draw();$('#rd').textContent=''}};
+$('#ex').innerHTML=Object.entries(EX).map(([k,v])=>`<option value="${k}">${v[0]}</option>`).join('');
+$('#ex').onchange=()=>{$('#net').value=EX[$('#ex').value][1];run()};
+$('#run').onclick=run;
+$('#net').addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key=='Enter'){e.preventDefault();run()}});
+addEventListener('resize',draw);
+$('#net').value=EX.rc[1];run();
+</script></body></html>
